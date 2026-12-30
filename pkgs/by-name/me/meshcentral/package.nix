@@ -24,7 +24,7 @@ yarn2nix-moretea.mkYarnPackage {
 
   offlineCache = fetchYarnDeps {
     yarnLock = ./yarn.lock;
-    hash = "sha256-M5TZhY995VFFbY3cjM3jiEceiVm54N6CKxQRVACOL9w=";
+    hash = "sha256-ovnXY8JGOXcRvTvfqF4JcZi4ZZkSnu+glKkHwM1ADhM=";
   };
 
   # Tarball has CRLF line endings. This makes patching difficult, so let's convert them.
