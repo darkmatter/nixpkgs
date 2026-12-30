@@ -1,0 +1,136 @@
+--- a/db.js
++++ b/db.js
+@@ -971,8 +971,7 @@
+         if (global.TextEncoder == null) { global.TextEncoder = require('util').TextEncoder; }
+         if (global.TextDecoder == null) { global.TextDecoder = require('util').TextDecoder; }
+ 
+-        require('mongodb').MongoClient.connect(parent.args.mongodb, { useNewUrlParser: true, useUnifiedTopology: true, enableUtf8Validation: false }, function (err, client) {
+-            if (err != null) { console.log("Unable to connect to database: " + err); process.exit(); return; }
++        require('mongodb').MongoClient.connect(parent.args.mongodb, { enableUtf8Validation: false }).then(function (client) {
+             Datastore = client;
+             parent.debug('db', 'Connected to MongoDB database...');
+ 
+@@ -982,9 +981,38 @@
+             const dbcollectionname = (parent.args.mongodbcol) ? (parent.args.mongodbcol) : 'meshcentral';
+             const db = client.db(dbname);
+ 
++            // MongoDB Node driver v5+ removed callback support and collection.stats().
++            // Bridge trailing callbacks to Promises so the callback-style code below keeps working.
++            function mongoCb(promise, func) { if (func != null) { promise.then(function (r) { func(null, r); }, function (e) { func(e); }); } return promise; }
++            function mongoWrapCollection(col) {
++                var methods = ['replaceOne', 'updateOne', 'insertOne', 'insertMany', 'deleteOne', 'deleteMany', 'bulkWrite', 'createIndex', 'dropIndex', 'dropIndexes', 'indexes', 'countDocuments', 'count'];
++                for (var mi = 0; mi < methods.length; mi++) {
++                    (function (m) {
++                        var orig = col[m].bind(col);
++                        col[m] = function () {
++                            var args = Array.prototype.slice.call(arguments);
++                            var cb = (typeof args[args.length - 1] === 'function') ? args.pop() : null;
++                            return mongoCb(orig.apply(null, args), cb);
++                        };
++                    })(methods[mi]);
++                }
++                function mongoWrapCursor(cursor) {
++                    var origToArray = cursor.toArray.bind(cursor);
++                    cursor.toArray = function (cb) { return mongoCb(origToArray(), cb); };
++                    if (typeof cursor.count === 'function') { var origCount = cursor.count.bind(cursor); cursor.count = function (cb) { return mongoCb(origCount(), cb); }; }
++                    return cursor;
++                }
++                var origFind = col.find.bind(col);
++                col.find = function () { return mongoWrapCursor(origFind.apply(null, arguments)); };
++                var origAggregate = col.aggregate.bind(col);
++                col.aggregate = function () { return mongoWrapCursor(origAggregate.apply(null, arguments)); };
++                col.stats = function (cb) { return mongoCb(db.command({ collStats: col.collectionName }).then(function (s) { return { ns: s.ns, size: s.size, count: s.count, avgObjSize: s.avgObjSize, capped: s.capped }; }), cb); };
++                return col;
++            }
++
+             // Check the database version
+-            db.admin().serverInfo(function (err, info) {
+-                if ((err != null) || (info == null) || (info.versionArray == null) || (Array.isArray(info.versionArray) == false) || (info.versionArray.length < 2) || (typeof info.versionArray[0] != 'number') || (typeof info.versionArray[1] != 'number')) {
++            db.admin().serverInfo().then(function (info) {
++                if ((info == null) || (info.versionArray == null) || (Array.isArray(info.versionArray) == false) || (info.versionArray.length < 2) || (typeof info.versionArray[0] != 'number') || (typeof info.versionArray[1] != 'number')) {
+                     console.log('WARNING: Unable to check MongoDB version.');
+                 } else {
+                     if ((info.versionArray[0] < 3) || ((info.versionArray[0] == 3) && (info.versionArray[1] < 6))) {
+@@ -992,10 +1020,10 @@
+                         parent.addServerWarning("Current version of MongoDB (" + info.version + ") is too old, please upgrade to MongoDB 3.6 or better.", true);
+                     }
+                 }
+-            });
++            }, function () { console.log('WARNING: Unable to check MongoDB version.'); });
+ 
+             // Setup MongoDB main collection and indexes
+-            obj.file = db.collection(dbcollectionname);
++            obj.file = mongoWrapCollection(db.collection(dbcollectionname));
+             obj.file.indexes(function (err, indexes) {
+                 // Check if we need to reset indexes
+                 var indexesByName = {}, indexCount = 0;
+@@ -1067,7 +1095,7 @@
+             }
+ 
+             // Setup MongoDB events collection and indexes
+-            obj.eventsfile = db.collection('events'); // Collection containing all events
++            obj.eventsfile = mongoWrapCollection(db.collection('events')); // Collection containing all events
+             obj.eventsfile.indexes(function (err, indexes) {
+                 // Check if we need to reset indexes
+                 var indexesByName = {}, indexCount = 0;
+@@ -1091,7 +1119,7 @@
+             });
+ 
+             // Setup MongoDB power events collection and indexes
+-            obj.powerfile = db.collection('power');                                 // Collection containing all power events
++            obj.powerfile = mongoWrapCollection(db.collection('power'));                                 // Collection containing all power events
+             obj.powerfile.indexes(function (err, indexes) {
+                 // Check if we need to reset indexes
+                 var indexesByName = {}, indexCount = 0;
+@@ -1115,10 +1143,10 @@
+             });
+ 
+             // Setup MongoDB smbios collection, no indexes needed
+-            obj.smbiosfile = db.collection('smbios');                               // Collection containing all smbios information
++            obj.smbiosfile = mongoWrapCollection(db.collection('smbios'));                               // Collection containing all smbios information
+ 
+             // Setup MongoDB server stats collection
+-            obj.serverstatsfile = db.collection('serverstats');                     // Collection of server stats
++            obj.serverstatsfile = mongoWrapCollection(db.collection('serverstats'));                     // Collection of server stats
+             obj.serverstatsfile.indexes(function (err, indexes) {
+                 // Check if we need to reset indexes
+                 var indexesByName = {}, indexCount = 0;
+@@ -1142,10 +1170,10 @@
+             });
+ 
+             // Setup plugin info collection
+-            if (obj.pluginsActive) { obj.pluginsfile = db.collection('plugins'); }
++            if (obj.pluginsActive) { obj.pluginsfile = mongoWrapCollection(db.collection('plugins')); }
+ 
+             setupFunctions(func); // Completed setup of MongoDB
+-        });
++        }).catch(function (err) { console.log("Unable to connect to database: " + err); process.exit(); });
+     } else if (parent.args.xmongodb) {
+         // Use MongoJS, this is the old system.
+         obj.databaseType = DB_MONGOJS;
+@@ -2968,10 +2996,10 @@
+             if (obj.pluginsActive) {
+                 obj.addPlugin = function (plugin, func) { plugin.type = 'plugin'; obj.pluginsfile.insertOne(plugin, func); }; // Add a plugin
+                 obj.getPlugins = function (func) { obj.pluginsfile.find({ type: 'plugin' }).project({ type: 0 }).sort({ name: 1 }).toArray(func); }; // Get all plugins
+-                obj.getPlugin = function (id, func) { id = require('mongodb').ObjectId(id); obj.pluginsfile.find({ _id: id }).sort({ name: 1 }).toArray(func); }; // Get plugin
+-                obj.deletePlugin = function (id, func) { id = require('mongodb').ObjectId(id); obj.pluginsfile.deleteOne({ _id: id }, func); }; // Delete plugin
+-                obj.setPluginStatus = function (id, status, func) { id = require('mongodb').ObjectId(id); obj.pluginsfile.updateOne({ _id: id }, { $set: { status: status } }, func); };
+-                obj.updatePlugin = function (id, args, func) { delete args._id; id = require('mongodb').ObjectId(id); obj.pluginsfile.updateOne({ _id: id }, { $set: args }, func); };
++                obj.getPlugin = function (id, func) { id = new (require('mongodb').ObjectId)(id); obj.pluginsfile.find({ _id: id }).sort({ name: 1 }).toArray(func); }; // Get plugin
++                obj.deletePlugin = function (id, func) { id = new (require('mongodb').ObjectId)(id); obj.pluginsfile.deleteOne({ _id: id }, func); }; // Delete plugin
++                obj.setPluginStatus = function (id, status, func) { id = new (require('mongodb').ObjectId)(id); obj.pluginsfile.updateOne({ _id: id }, { $set: { status: status } }, func); };
++                obj.updatePlugin = function (id, args, func) { delete args._id; id = new (require('mongodb').ObjectId)(id); obj.pluginsfile.updateOne({ _id: id }, { $set: args }, func); };
+             }
+ 
+         } else {
+--- a/meshcentral.js
++++ b/meshcentral.js
+@@ -4370,7 +4370,7 @@
+         if (config.settings.mqtt != null) { modules.push('aedes@0.51.3'); } // Add MQTT Modules
+         if (config.settings.mysql != null) { modules.push('mysql2@3.15.1'); } // Add MySQL.
+         //if (config.settings.mysql != null) { modules.push('@mysql/xdevapi@8.0.33'); } // Add MySQL, official driver (https://dev.mysql.com/doc/dev/connector-nodejs/8.0/)
+-        if (config.settings.mongodb != null) { modules.push('mongodb@4.17.2'); modules.push('@mongodb-js/saslprep@1.3.1')} // Add MongoDB, official driver.
++        if (config.settings.mongodb != null) { modules.push('mongodb@7.9.0'); modules.push('@mongodb-js/saslprep@1.3.1')} // Add MongoDB, official driver.
+         if (config.settings.postgres != null) { modules.push('pg@8.16.3') } // Add Postgres, official driver.
+         if (config.settings.mariadb != null) { modules.push('mariadb@3.4.5'); } // Add MariaDB, official driver.
+         if (config.settings.acebase != null) { modules.push('acebase@1.29.5'); } // Add AceBase, official driver.
