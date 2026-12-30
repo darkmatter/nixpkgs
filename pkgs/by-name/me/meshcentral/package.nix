@@ -17,6 +17,7 @@ yarn2nix-moretea.mkYarnPackage {
 
   patches = [
     ./fix-js-include-paths.patch
+    ./mongodb7-compat.patch
   ];
 
   packageJSON = ./package.json;
